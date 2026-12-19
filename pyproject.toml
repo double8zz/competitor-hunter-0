@@ -1,7 +1,7 @@
 [tool.poetry]
-name = "Financial Agent System"
+name = "Competitor Analysis Agent System"
 version = "0.1.0"
-description = "An AI-powered hedge fund that uses multiple agents to make trading decisions for A-share"
+description = "An AI-powered multi-agent system for product/LLM competitor analysis (LangGraph + MCP)"
 authors = ["24mlight"]
 readme = "README.md"
 packages = [

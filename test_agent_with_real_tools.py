@@ -1,11 +1,11 @@
 """
-测试修正后的technical_agent是否能正确调用工具
+测试修正后的 capability_agent 是否能正确调用 MCP 工具（能力对比维度）
 """
 from dotenv import load_dotenv
 from src.utils.execution_logger import initialize_execution_logger, finalize_execution_logger
 from src.utils.logging_config import setup_logger
 from src.utils.state_definition import AgentState
-from src.agents.technical_agent import technical_agent
+from src.agents.capability_agent import capability_agent
 import asyncio
 import os
 import sys
@@ -21,14 +21,14 @@ load_dotenv(override=True)
 logger = setup_logger(__name__)
 
 
-async def test_technical_agent_with_tools():
-    """测试technical_agent是否能正确调用工具"""
+async def test_capability_agent_with_tools():
+    """测试 capability_agent 是否能正确调用工具"""
 
     # 初始化执行日志系统
     execution_logger = initialize_execution_logger()
 
     try:
-        # 准备测试数据 - 模拟main.py中的时间信息设置
+        # 准备测试数据 - 模拟 main.py 中的时间信息设置
         current_datetime = datetime.now()
         current_date_cn = current_datetime.strftime("%Y年%m月%d日")
         current_date_en = current_datetime.strftime("%Y-%m-%d")
@@ -43,9 +43,8 @@ async def test_technical_agent_with_tools():
         test_state = AgentState(
             messages=[],
             data={
-                "query": "分析嘉友国际 603871的技术指标",
-                "stock_code": "sh.603871",
-                "company_name": "嘉友国际",
+                "query": "对比讯飞星火",
+                "product_name": "讯飞星火",
                 "current_date": current_date_en,
                 "current_date_cn": current_date_cn,
                 "current_time": current_time,
@@ -56,20 +55,19 @@ async def test_technical_agent_with_tools():
             metadata={}
         )
 
-        print("开始测试technical_agent...")
+        print("开始测试 capability_agent...")
         print(f"测试查询: {test_state['data']['query']}")
-        print(f"股票代码: {test_state['data']['stock_code']}")
-        print(f"公司名称: {test_state['data']['company_name']}")
+        print(f"目标产品: {test_state['data']['product_name']}")
 
-        # 运行technical_agent
-        result = await technical_agent(test_state)
+        # 运行 capability_agent
+        result = await capability_agent(test_state)
 
         print("\n=== 测试结果 ===")
 
-        # 检查是否有技术分析结果
-        if "technical_analysis" in result.get("data", {}):
-            analysis = result["data"]["technical_analysis"]
-            print(f"✅ 技术分析成功生成，长度: {len(analysis)} 字符")
+        # 检查是否有能力对比结果
+        if "capability_comparison" in result.get("data", {}):
+            analysis = result["data"]["capability_comparison"]
+            print(f"✅ 能力对比分析成功生成，长度: {len(analysis)} 字符")
             print(f"分析预览: {analysis[:200]}...")
 
             if len(analysis) > 100:  # 如果分析内容足够长，说明可能成功调用了工具
@@ -77,19 +75,19 @@ async def test_technical_agent_with_tools():
             else:
                 print("⚠️ 分析内容较短，可能未成功调用工具")
         else:
-            print("❌ 未生成技术分析结果")
+            print("❌ 未生成能力对比结果")
 
         # 检查是否有错误
-        if "technical_analysis_error" in result.get("data", {}):
-            error = result["data"]["technical_analysis_error"]
-            print(f"❌ 技术分析错误: {error}")
+        if "capability_comparison_error" in result.get("data", {}):
+            error = result["data"]["capability_comparison_error"]
+            print(f"❌ 能力对比错误: {error}")
 
         # 检查元数据
         metadata = result.get("metadata", {})
-        if "technical_agent_executed" in metadata:
-            print(f"✅ Agent执行状态: {metadata['technical_agent_executed']}")
-        if "technical_agent_execution_time" in metadata:
-            print(f"⏱️ 执行时间: {metadata['technical_agent_execution_time']}")
+        if "capability_agent_executed" in metadata:
+            print(f"✅ Agent执行状态: {metadata['capability_agent_executed']}")
+        if "capability_agent_execution_time" in metadata:
+            print(f"⏱️ 执行时间: {metadata['capability_agent_execution_time']}")
 
         # 完成执行日志记录
         finalize_execution_logger(success=True)
@@ -102,5 +100,6 @@ async def test_technical_agent_with_tools():
         finalize_execution_logger(success=False, error=str(e))
         raise
 
+
 if __name__ == "__main__":
-    asyncio.run(test_technical_agent_with_tools())
+    asyncio.run(test_capability_agent_with_tools())

@@ -3,12 +3,14 @@ from src.utils.logging_config import setup_logger, SUCCESS_ICON, ERROR_ICON, WAI
 from src.tools.mcp_config import SERVER_CONFIGS
 import asyncio  # Required for async operations like get_tools
 import json
+import os
 
 logger = setup_logger(__name__)
 
 # Global client instance, initialized when tools are first requested.
 _mcp_client_instance = None
 _mcp_tools = None
+_mcp_lock = None  # 懒创建的 asyncio.Lock，防止并行 Agent 并发重复初始化
 
 
 def print_tool_details(tools):
@@ -42,52 +44,70 @@ def print_tool_details(tools):
 async def get_mcp_tools():
     """
     Initializes the MultiServerMCPClient with the defined server configurations
-    and fetches the available tools from the a-share-mcp-v2 server.
+    and fetches the available tools from the competitor_tools server.
 
     Returns:
         list: A list of LangChain-compatible tools loaded from the MCP server.
               Returns an empty list if initialization or tool loading fails.
     """
-    global _mcp_client_instance, _mcp_tools
+    global _mcp_client_instance, _mcp_tools, _mcp_lock
 
     if _mcp_tools is not None:
         logger.info(f"{SUCCESS_ICON} Returning cached MCP tools.")
         return _mcp_tools
 
-    logger.info(
-        f"{WAIT_ICON} Initializing MultiServerMCPClient with config: {SERVER_CONFIGS}")
-    try:
-        _mcp_client_instance = MultiServerMCPClient(SERVER_CONFIGS)
+    # 三个并行 Agent 会同时首次调用本函数：检查缓存 -> await get_tools()
+    # 之间存在竞态，会导致重复初始化 3 个 MCP server 子进程。用锁串行化初始化。
+    if _mcp_lock is None:
+        _mcp_lock = asyncio.Lock()
+
+    async with _mcp_lock:
+        if _mcp_tools is not None:
+            logger.info(f"{SUCCESS_ICON} Returning cached MCP tools.")
+            return _mcp_tools
 
         logger.info(
-            f"{WAIT_ICON} Fetching tools from MCP server 'a_share_mcp_v2'...")
-        # The get_tools() method is asynchronous.
-        loaded_tools = await _mcp_client_instance.get_tools()
+            f"{WAIT_ICON} Initializing MultiServerMCPClient with config: {SERVER_CONFIGS}")
+        try:
+            _mcp_client_instance = MultiServerMCPClient(SERVER_CONFIGS)
 
-        if not loaded_tools:
-            logger.warning(
-                f"{ERROR_ICON} No tools loaded from MCP server 'a_share_mcp_v2'. Check server logs and configuration.")
-            _mcp_tools = []  # Cache empty list on failure to load
+            logger.info(
+                f"{WAIT_ICON} Fetching tools from MCP server 'competitor_tools'...")
+            # The get_tools() method is asynchronous.
+            loaded_tools = await _mcp_client_instance.get_tools()
+
+            if not loaded_tools:
+                logger.warning(
+                    f"{ERROR_ICON} No tools loaded from MCP server 'competitor_tools'. Check server logs and configuration.")
+                _mcp_tools = []  # Cache empty list on failure to load
+                return []
+
+            # 未配置 TAVILY_API_KEY 时移除 search 工具，避免 Agent 反复调用
+            # 一个只会返回「未配置」提示文本的工具而陷入循环。
+            if not os.getenv("TAVILY_API_KEY"):
+                if any(getattr(t, "name", None) == "search" for t in loaded_tools):
+                    loaded_tools = [t for t in loaded_tools if getattr(t, "name", None) != "search"]
+                    logger.warning(
+                        f"{ERROR_ICON} TAVILY_API_KEY 未配置，已将 search 工具从可用工具中移除（仅保留 scrape_page）。")
+
+            _mcp_tools = loaded_tools
+            logger.info(
+                f"{SUCCESS_ICON} Successfully loaded {len(_mcp_tools)} tools from 'competitor_tools'.")
+
+            # 打印工具名称列表
+            tool_names = [tool.name for tool in _mcp_tools]
+            logger.info(f"工具名称列表: {tool_names}")
+
+            # 打印详细的工具信息（控制台输出过多，已注释，避免刷屏）
+            # print_tool_details(_mcp_tools)
+
+            return _mcp_tools
+
+        except Exception as e:
+            logger.error(
+                f"{ERROR_ICON} Failed to initialize MCP client or load tools: {e}", exc_info=True)
+            _mcp_tools = []  # Cache empty list on failure
             return []
-
-        _mcp_tools = loaded_tools
-        logger.info(
-            f"{SUCCESS_ICON} Successfully loaded {len(_mcp_tools)} tools from 'a_share_mcp_v2'.")
-
-        # 打印工具名称列表
-        tool_names = [tool.name for tool in _mcp_tools]
-        logger.info(f"工具名称列表: {tool_names}")
-
-        # 打印详细的工具信息
-        print_tool_details(_mcp_tools)
-
-        return _mcp_tools
-
-    except Exception as e:
-        logger.error(
-            f"{ERROR_ICON} Failed to initialize MCP client or load tools: {e}", exc_info=True)
-        _mcp_tools = []  # Cache empty list on failure
-        return []
 
 
 async def test_tool_call(tool_name, tool_args):
@@ -135,13 +155,14 @@ async def close_mcp_client_sessions():
     Closes any open sessions managed by the MultiServerMCPClient.
     This should be called on application shutdown if necessary.
     """
-    global _mcp_client_instance
+    global _mcp_client_instance, _mcp_lock
     if _mcp_client_instance:
         logger.info(f"{WAIT_ICON} Closing MCP client sessions...")
         try:
             logger.info(
                 f"{SUCCESS_ICON} MCP client sessions (if any were persistently open) assumed closed or managed by library.")
             _mcp_client_instance = None  # Allow re-initialization
+            _mcp_lock = None
             global _mcp_tools
             _mcp_tools = None
         except Exception as e:
@@ -181,7 +202,7 @@ async def _main_test_mcp_client():
 if __name__ == '__main__':
     # This allows running the test directly, e.g., python -m src.tools.mcp_client
     # Ensure your environment is set up (e.g., 'uv' command is available).
-    # The a_share_mcp server at E:\github\a_share_mcp should be ready to be run.
+    # The competitor_tools server (competitor_tools_server.py) should be runnable via stdio.
 
     # Setup basic logging for the test run if not already configured
     if not logger.hasHandlers():

@@ -9,7 +9,7 @@ def setup_logger(name: str, log_dir: Optional[str] = None) -> logging.Logger:
 
     Args:
         name: logger的名称
-        log_dir: 日志文件目录，如果为None则使用默认的logs目录
+        log_dir: 日志文件目录，如果为None则使用默认的 logs/app 目录
 
     Returns:
         配置好的logger实例
@@ -28,7 +28,8 @@ def setup_logger(name: str, log_dir: Optional[str] = None) -> logging.Logger:
 
     # 创建控制台处理器
     console_handler = logging.StreamHandler()
-    console_handler.setLevel(logging.INFO)  # 控制台只显示INFO及以上级别
+    # 控制台只显示 WARNING 及以上，避免大量 INFO 日志刷屏；完整 INFO/DEBUG 仍写入日志文件
+    console_handler.setLevel(logging.WARNING)
 
     # 创建格式化器
     formatter = logging.Formatter(
@@ -39,8 +40,9 @@ def setup_logger(name: str, log_dir: Optional[str] = None) -> logging.Logger:
 
     # 创建文件处理器
     if log_dir is None:
+        # 模块运行日志统一放到 logs/app/，与 execution_logger 的 logs/runs/ 分开
         log_dir = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.dirname(os.path.abspath(__file__)))), 'logs')
+            os.path.dirname(os.path.abspath(__file__)))), 'logs', 'app')
     os.makedirs(log_dir, exist_ok=True)
     log_file = os.path.join(log_dir, f"{name}.log")
     file_handler = logging.FileHandler(log_file, encoding='utf-8')

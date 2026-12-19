@@ -1,7 +1,8 @@
 """
-Summary Agent: Consolidates analyses from other agents into a final report.
+总结 Agent：汇总产品信息/能力对比/定价分析三个维度的结果，生成竞品对比报告。
 """
 import os
+import re
 import time
 from typing import Dict, Any
 from langchain_openai import ChatOpenAI
@@ -17,9 +18,18 @@ load_dotenv(override=True)
 logger = setup_logger(__name__)
 
 
+def _safe_filename_part(value: str, fallback: str = "competitor_analysis") -> str:
+    """把产品名转为适合做文件名的片段：去空格、非法文件名字符与多余标点。"""
+    text = (value or "").strip()
+    text = re.sub(r"\s+", "_", text)
+    text = re.sub(r'[<>:"/\\|?*]', "", text)
+    text = re.sub(r"_+", "_", text).strip("._ ")
+    return text or fallback
+
+
 async def summary_agent(state: AgentState) -> Dict[str, Any]:
     """
-    Consolidates analyses from fundamental, technical, and value agents.
+    Consolidates analyses from product info, capability comparison, and pricing agents.
     Uses LLM to generate a final comprehensive report.
     """
     logger.info(f"{WAIT_ICON} SummaryAgent: Starting to consolidate analyses.")
@@ -28,17 +38,17 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
     execution_logger = get_execution_logger()
     agent_name = "summary_agent"
 
-    current_data = state.get("data", {})
-    messages = state.get("messages", [])
+    current_data = dict(state.get("data", {}))
+    messages = list(state.get("messages", []))
     user_query = current_data.get("query", "")
 
     # 记录agent开始执行
     execution_logger.log_agent_start(agent_name, {
         "user_query": user_query,
         "available_analyses": {
-            "fundamental": "fundamental_analysis" in current_data,
-            "technical": "technical_analysis" in current_data,
-            "value": "value_analysis" in current_data
+            "product_info": "product_info" in current_data,
+            "capability_comparison": "capability_comparison" in current_data,
+            "pricing_analysis": "pricing_analysis" in current_data
         },
         "input_data_keys": list(current_data.keys())
     })
@@ -46,27 +56,26 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
     agent_start_time = time.time()
 
     # Get analyses from previous agents
-    fundamental_analysis = current_data.get(
-        "fundamental_analysis", "Not available")
-    technical_analysis = current_data.get(
-        "technical_analysis", "Not available")
-    value_analysis = current_data.get("value_analysis", "Not available")
+    product_info = current_data.get(
+        "product_info", "Not available")
+    capability_comparison = current_data.get(
+        "capability_comparison", "Not available")
+    pricing_analysis = current_data.get("pricing_analysis", "Not available")
 
     # Error handling for individual analyses
     errors = []
-    if "fundamental_analysis_error" in current_data:
+    if "product_info_error" in current_data:
         errors.append(
-            f"Fundamental Analysis Error: {current_data['fundamental_analysis_error']}")
-    if "technical_analysis_error" in current_data:
+            f"Product Info Analysis Error: {current_data['product_info_error']}")
+    if "capability_comparison_error" in current_data:
         errors.append(
-            f"Technical Analysis Error: {current_data['technical_analysis_error']}")
-    if "value_analysis_error" in current_data:
+            f"Capability Comparison Error: {current_data['capability_comparison_error']}")
+    if "pricing_analysis_error" in current_data:
         errors.append(
-            f"Value Analysis Error: {current_data['value_analysis_error']}")
+            f"Pricing Analysis Error: {current_data['pricing_analysis_error']}")
 
-    # Basic stock identifier
-    stock_code = current_data.get("stock_code", "Unknown Stock")
-    company_name = current_data.get("company_name", "Unknown Company")
+    # 目标产品名
+    product_name = current_data.get("product_name", "Unknown Product")
 
     try:
         # Create OpenAI model (we're using direct API calls, not ReAct framework for summarization)
@@ -85,58 +94,54 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
 
             return {"data": current_data, "messages": messages}
 
-            # 获取当前时间信息
+        # 获取当前时间信息
         current_time_info = current_data.get("current_time_info", "未知时间")
         current_date = current_data.get("current_date", "未知日期")
 
         # Prepare the system prompt for summarization
         system_prompt = f"""
-        你是一个专业金融分析师，负责创建全面、深入的股票分析报告。
+        你是一个专业的产品/大模型竞品分析师，负责创建全面、深入的竞品对比报告。
         
         **重要时间信息：当前实际时间是 {current_time_info}**
         **分析基准日期：{current_date}**
         
         这是真实的当前时间，不是你的训练数据截止时间。请在生成报告时：
         - 基于实际当前时间来判断数据的时效性
-        - 正确标注"最新"、"近期"、"历史"等时间概念
+        - 正确标注"最新"、"近期"等时间概念
         - 在报告中明确标注分析的时间基准点为：{current_date}
-        - 所有时间相关的描述都要基于这个实际日期
         
         你的任务是综合三种不同的分析结果：
-        1. 基本面分析 - 关注财务报表、商业模式和公司基本面
-        2. 技术分析 - 关注价格趋势、交易量模式和技术指标
-        3. 估值分析 - 关注估值指标和相对价值
+        1. 产品信息调研 - 关注产品定位、核心功能、应用场景
+        2. 能力对比分析 - 关注技术能力、性能指标、差异化特点
+        3. 定价分析 - 关注定价方案、性价比、成本结构
 
-        请创建一份结构清晰、内容连贯的报告，整合所有三种分析的见解。
+        请创建一份结构清晰、内容连贯的竞品对比报告，整合所有三种分析的见解。
         即使某些分析数据不完整或缺失，也请基于可用信息提供最佳的综合分析。
 
         报告应包含以下部分：
         
-        # [公司名称]([股票代码]) 综合分析报告
+        # [目标产品] 竞品对比分析报告
         
         ## 执行摘要
-        [提供简明扼要的总体分析和投资建议，包括风险等级和预期回报]
+        [提供简明扼要的总体结论和核心洞察]
         
-        ## 公司概况
-        [简要介绍公司的业务、行业地位、主要产品或服务]
+        ## 产品概况
+        [简要介绍产品的定位、核心功能、目标用户]
         
-        ## 基本面分析
-        [详细分析公司财务状况、盈利能力、成长性、资产负债情况等]
+        ## 产品信息
+        [详细分析产品定位、功能特点、应用场景]
         
-        ## 技术分析
-        [详细分析价格趋势、技术指标、支撑位和阻力位、交易量等]
+        ## 能力对比
+        [详细对比技术能力、性能指标、与同类产品的差异]
         
-        ## 估值分析
-        [详细分析估值指标、与行业平均水平比较、历史估值水平、股息收益率等]
+        ## 定价分析
+        [详细分析定价方案、性价比、与竞品的价格对比]
         
         ## 综合评估
-        [分析不同分析方法之间的一致点和分歧点，提供更全面的投资视角]
+        [分析不同维度之间的一致点和分歧点，提供更全面的视角]
         
-        ## 风险因素
-        [详细分析潜在的风险因素，包括市场风险、行业风险、公司特定风险等]
-        
-        ## 投资建议
-        [提供明确的投资建议，包括目标价格、投资时间范围、适合的投资者类型等]
+        ## 优劣势总结
+        [总结该产品的优势、劣势和差异化定位]
         
         ## 附录：数据来源与限制
         [说明数据来源，以及分析过程中遇到的任何数据限制或缺失]
@@ -144,8 +149,8 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
         输出必须是有效的Markdown格式，使用适当的标题、项目符号和格式。
         不要包含任何代码块标记，如```markdown或```，直接输出纯Markdown内容。
         
-        使用专业的金融语言，但保持可读性。报告应该全面且深入，包含足够的细节和数据支持，
-        同时聚焦于最重要的见解，帮助投资者做出决策。
+        使用专业的分析语言，但保持可读性。报告应该全面且深入，包含足够的细节和数据支持，
+        同时聚焦于最重要的见解。
         
         **重要提醒：**
         - 请在报告末尾明确标注分析基准时间：{current_time_info}
@@ -159,18 +164,18 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
         summary_prompt_messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": f"""
-            Please create a comprehensive analysis report for {company_name} ({stock_code}) based on the following analyses.
+            Please create a comprehensive competitor analysis report for {product_name} based on the following analyses.
             
             Original user query: {user_query}
             
-            FUNDAMENTAL ANALYSIS:
-            {fundamental_analysis}
+            PRODUCT INFO:
+            {product_info}
             
-            TECHNICAL ANALYSIS:
-            {technical_analysis}
+            CAPABILITY COMPARISON:
+            {capability_comparison}
             
-            VALUE ANALYSIS:
-            {value_analysis}
+            PRICING ANALYSIS:
+            {pricing_analysis}
             
             {"ANALYSIS ISSUES:" if errors else ""}
             {". ".join(errors) if errors else ""}
@@ -184,7 +189,7 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
         ]
 
         logger.info(
-            f"{WAIT_ICON} SummaryAgent: Generating final report using LLM for {company_name} ({stock_code})...")
+            f"{WAIT_ICON} SummaryAgent: Generating final report using LLM for {product_name}...")
 
         # 记录模型配置
         model_config = {
@@ -231,32 +236,18 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
         # final_report = await get_chat_completion(messages=summary_prompt_messages)
 
         logger.info(
-            f"{SUCCESS_ICON} SummaryAgent: Final report generated for {company_name} ({stock_code}).")
+            f"{SUCCESS_ICON} SummaryAgent: Final report generated for {product_name}.")
         logger.debug(f"Final report preview: {final_report[:300]}...")
 
         # Save the report to a Markdown file
         timestamp = time.strftime("%Y%m%d_%H%M%S")
 
-        # 处理公司名称和股票代码，确保文件名有意义
-        if stock_code == "Unknown Stock" or stock_code == "Extracted from analysis":
-            # 从用户查询中提取更有意义的名称
-            query_based_name = user_query.replace(
-                " ", "_").replace("分析", "").strip()
-            if not query_based_name:
-                query_based_name = "financial_analysis"
-            safe_file_prefix = f"report_{query_based_name}"
-        else:
-            # 正常情况下使用公司名称和股票代码
-            safe_company_name = company_name.replace(" ", "_").replace(".", "")
-            if safe_company_name == "Unknown_Company" or safe_company_name == "Extracted_from_analysis":
-                safe_company_name = user_query.replace(
-                    " ", "_").replace("分析", "").strip()
-                if not safe_company_name:
-                    safe_company_name = "company"
-
-            # 清理股票代码（移除可能的前缀）
-            clean_stock_code = stock_code.replace("sh.", "").replace("sz.", "")
-            safe_file_prefix = f"report_{safe_company_name}_{clean_stock_code}"
+        # 处理产品名，确保文件名有意义（去掉空格、非法字符和“一下”等语气词）
+        safe_product_name = _safe_filename_part(product_name)
+        if safe_product_name == "Unknown_Product" or safe_product_name == "Extracted_from_analysis":
+            safe_product_name = _safe_filename_part(
+                user_query.replace("分析", "").replace("对比", "").replace("一下", ""))
+        safe_file_prefix = f"report_{safe_product_name}"
 
         report_filename = f"{safe_file_prefix}_{timestamp}.md"
 
@@ -296,15 +287,15 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
 
         # Create a minimal report even if there was an error
         error_report = f"""
-        # Analysis Report for {company_name} ({stock_code})
+        # 竞品对比分析报告 for {product_name}
         
         **Error encountered during report generation**: {e}
         
         ## Available Analysis Fragments:
         
-        - Fundamental Analysis: {"Available" if fundamental_analysis != "Not available" else "Not available"}
-        - Technical Analysis: {"Available" if technical_analysis != "Not available" else "Not available"}
-        - Value Analysis: {"Available" if value_analysis != "Not available" else "Not available"}
+        - Product Info: {"Available" if product_info != "Not available" else "Not available"}
+        - Capability Comparison: {"Available" if capability_comparison != "Not available" else "Not available"}
+        - Pricing Analysis: {"Available" if pricing_analysis != "Not available" else "Not available"}
         
         Please review the individual analyses directly for more information.
         """
@@ -313,26 +304,12 @@ async def summary_agent(state: AgentState) -> Dict[str, Any]:
         # Save the error report to a file as well
         timestamp = time.strftime("%Y%m%d_%H%M%S")
 
-        # 处理公司名称和股票代码，确保文件名有意义
-        if stock_code == "Unknown Stock" or stock_code == "Extracted from analysis":
-            # 从用户查询中提取更有意义的名称
-            query_based_name = user_query.replace(
-                " ", "_").replace("分析", "").strip()
-            if not query_based_name:
-                query_based_name = "financial_analysis"
-            safe_file_prefix = f"error_report_{query_based_name}"
-        else:
-            # 正常情况下使用公司名称和股票代码
-            safe_company_name = company_name.replace(" ", "_").replace(".", "")
-            if safe_company_name == "Unknown_Company" or safe_company_name == "Extracted_from_analysis":
-                safe_company_name = user_query.replace(
-                    " ", "_").replace("分析", "").strip()
-                if not safe_company_name:
-                    safe_company_name = "company"
-
-            # 清理股票代码（移除可能的前缀）
-            clean_stock_code = stock_code.replace("sh.", "").replace("sz.", "")
-            safe_file_prefix = f"error_report_{safe_company_name}_{clean_stock_code}"
+        # 处理产品名，确保文件名有意义
+        safe_product_name = _safe_filename_part(product_name)
+        if safe_product_name == "Unknown_Product" or safe_product_name == "Extracted_from_analysis":
+            safe_product_name = _safe_filename_part(
+                user_query.replace("分析", "").replace("对比", "").replace("一下", ""))
+        safe_file_prefix = f"error_report_{safe_product_name}"
 
         report_filename = f"{safe_file_prefix}_{timestamp}.md"
 
@@ -366,12 +343,11 @@ async def test_summary_agent():
     test_state = AgentState(
         messages=[],
         data={
-            "query": "分析嘉友国际",
-            "stock_code": "603871",
-            "company_name": "嘉友国际",
-            "fundamental_analysis": "嘉友国际基本面分析：公司主营业务为跨境物流、供应链贸易以及供应链增值服务。财务状况良好，负债率较低，现金流充裕。近年来业绩稳步增长，毛利率保持在行业较高水平。",
-            "technical_analysis": "嘉友国际技术分析：短期内股价处于上升通道，突破了200日均线。RSI指标显示股票尚未达到超买区域。MACD指标呈现多头形态，成交量有所放大，支持价格继续上行。",
-            "value_analysis": "嘉友国际估值分析：当前市盈率为15倍，低于行业平均水平。市净率为1.8倍，处于合理区间。与同行业公司相比，嘉友国际的估值较为合理，具有一定的投资价值。"
+            "query": "对比讯飞星火",
+            "product_name": "讯飞星火",
+            "product_info": "讯飞星火是科大讯飞推出的认知大模型，具备文本生成、语言理解、知识问答、逻辑推理等能力，覆盖教育、办公、医疗等多个应用场景。",
+            "capability_comparison": "讯飞星火在中文理解和多模态能力上有优势，支持语音交互；相比豆包、Kimi 等模型，在垂直行业（教育、医疗）的数据积累更深。",
+            "pricing_analysis": "讯飞星火提供免费体验额度，API 按 token 计费，具体价格分档；相比 ChatGPT 的订阅制，国内模型普遍提供更灵活的按量计费方式。"
         },
         metadata={}
     )

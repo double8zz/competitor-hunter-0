@@ -2,9 +2,9 @@ from src.utils.logging_config import setup_logger, SUCCESS_ICON, ERROR_ICON, WAI
 from src.utils.state_definition import AgentState
 from src.utils.execution_logger import initialize_execution_logger, finalize_execution_logger, get_execution_logger
 from src.agents.summary_agent import summary_agent
-from src.agents.value_agent import value_agent
-from src.agents.technical_agent import technical_agent
-from src.agents.fundamental_agent import fundamental_agent
+from src.agents.pricing_agent import pricing_agent
+from src.agents.capability_agent import capability_agent
+from src.agents.product_info_agent import product_info_agent
 from langgraph.graph import StateGraph, END
 from dotenv import load_dotenv
 import argparse
@@ -12,12 +12,14 @@ import asyncio
 import os
 import sys
 import re
+import time
 from datetime import datetime
 
 
 logger = setup_logger(__name__)
 # 添加项目根目录到Python路径
-sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _PROJECT_ROOT)
 
 
 # Agent imports
@@ -27,24 +29,61 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
 # Load environment variables
 load_dotenv(override=True)
 
-# Debug: 打印关键环境变量以验证配置
-logger.info(f"Environment Variables Loaded:")
-logger.info(
-    f"  OPENAI_COMPATIBLE_MODEL: {os.getenv('OPENAI_COMPATIBLE_MODEL', 'Not Set')}")
-logger.info(
-    f"  OPENAI_COMPATIBLE_BASE_URL: {os.getenv('OPENAI_COMPATIBLE_BASE_URL', 'Not Set')}")
-logger.info(
-    f"  OPENAI_COMPATIBLE_API_KEY: {'*' * 20 if os.getenv('OPENAI_COMPATIBLE_API_KEY') else 'Not Set'}")
+# Debug: 打印关键环境变量以验证配置（控制台输出过多，已注释，详情见日志文件）
+# logger.info(f"Environment Variables Loaded:")
+# logger.info(
+#     f"  OPENAI_COMPATIBLE_MODEL: {os.getenv('OPENAI_COMPATIBLE_MODEL', 'Not Set')}")
+# logger.info(
+#     f"  OPENAI_COMPATIBLE_BASE_URL: {os.getenv('OPENAI_COMPATIBLE_BASE_URL', 'Not Set')}")
+# logger.info(
+#     f"  OPENAI_COMPATIBLE_API_KEY: {'*' * 20 if os.getenv('OPENAI_COMPATIBLE_API_KEY') else 'Not Set'}")
 
-# Setup logger
-logger = setup_logger(__name__)
+# Setup logger（顶部已初始化，避免重复创建）
+
+
+def extract_product_name(user_query: str) -> str:
+    """从自然语言查询中提取目标产品/模型名，去掉“帮我/对比一下”等请求词与语气词。"""
+    text = (user_query or "").strip()
+    if not text:
+        return ""
+
+    # 1. 去掉开头的礼貌/请求词
+    text = re.sub(
+        r"^(?:请|帮我|帮忙|麻烦你|麻烦|给我|我想|我想要|想|能不能|可以|能否|能)+",
+        "", text).strip()
+
+    # 2. 去掉动作关键词，取其后部分作为候选（长关键词优先）
+    for keyword in ("对比一下", "比较一下", "分析一下", "调研一下", "了解一下",
+                    "评估一下", "研究一下", "调查一下", "对比", "比较", "分析",
+                    "调研", "了解", "看看", "评估", "研究", "调查"):
+        idx = text.find(keyword)
+        if idx != -1:
+            rest = text[idx + len(keyword):].strip()
+            if rest:
+                text = rest
+                break
+
+    # 3. 去掉开头的语气词/量词（如“一下”“关于”“的”等）
+    text = re.sub(
+        r"^(?:一下|一下子|下|关于|有关|对于|针对|把|将|对|的)+", "", text).strip()
+
+    # 4. 去掉结尾的“的定价/的能力/的情况”等询问后缀
+    text = re.sub(
+        r"[的]?(?:定价(?:情况)?|价格(?:情况)?|能力(?:和价格|对比)?|情况|功能|介绍|信息|怎么样|如何|吧|吗|呢|呀|啊)+$",
+        "", text).strip(" ，,。.?？!！")
+
+    return text or user_query.strip()
 
 
 async def main():
     # 初始化执行日志系统
-    execution_logger = initialize_execution_logger()
+    # 【修复】使用项目根目录下的绝对路径，避免从 src/ 启动时把 logs 建到 src/logs/
+    # 执行轨迹放到 logs/runs/，与模块运行日志（logs/app/）分开
+    execution_logger = initialize_execution_logger(
+        os.path.join(_PROJECT_ROOT, "logs", "runs"))
     logger.info(
         f"{SUCCESS_ICON} 执行日志系统已初始化，日志目录: {execution_logger.execution_dir}")
+    main_start_time = time.time()
 
     try:
         # 1. Define the LangGraph workflow (Step 15)
@@ -54,24 +93,24 @@ async def main():
         workflow.add_node("start_node", lambda state: state)
 
         # Add agent nodes
-        workflow.add_node("fundamental_analyst", fundamental_agent)
-        workflow.add_node("technical_analyst", technical_agent)
-        workflow.add_node("value_analyst", value_agent)
+        workflow.add_node("product_info_analyst", product_info_agent)
+        workflow.add_node("capability_analyst", capability_agent)
+        workflow.add_node("pricing_analyst", pricing_agent)
         workflow.add_node("summarizer", summary_agent)
 
         # Set the entry point
         workflow.set_entry_point("start_node")
 
-        # Edges for parallel execution of fundamental, technical, and value agents
-        workflow.add_edge("start_node", "fundamental_analyst")
-        workflow.add_edge("start_node", "technical_analyst")
-        workflow.add_edge("start_node", "value_analyst")
+        # Edges for parallel execution of product info, capability comparison, and pricing agents
+        workflow.add_edge("start_node", "product_info_analyst")
+        workflow.add_edge("start_node", "capability_analyst")
+        workflow.add_edge("start_node", "pricing_analyst")
 
         # Edges to converge the outputs into the summary agent
         # LangGraph will ensure "summarizer" waits for all its direct predecessors.
-        workflow.add_edge("fundamental_analyst", "summarizer")
-        workflow.add_edge("technical_analyst", "summarizer")
-        workflow.add_edge("value_analyst", "summarizer")
+        workflow.add_edge("product_info_analyst", "summarizer")
+        workflow.add_edge("capability_analyst", "summarizer")
+        workflow.add_edge("pricing_analyst", "summarizer")
 
         # Edge from the summary agent to the end of the workflow
         workflow.add_edge("summarizer", END)
@@ -80,12 +119,12 @@ async def main():
         app = workflow.compile()
 
         # 2. Implement the command-line interface (Step 16)
-        parser = argparse.ArgumentParser(description="Financial Agent CLI")
+        parser = argparse.ArgumentParser(description="Competitor Agent CLI")
         parser.add_argument(
             "--command",
             type=str,
             required=False,  # 改为非必需
-            help="The user query for financial analysis (e.g., '分析嘉友国际')"
+            help="The user query for competitor analysis (e.g., '对比讯飞星火')"
         )
         args = parser.parse_args()
 
@@ -93,68 +132,8 @@ async def main():
         if args.command:
             user_query = args.command
         else:
-            # 显示ASCII艺术开屏图像
-            print("\n")
-            print(
-                "╔══════════════════════════════════════════════════════════════════════════════╗")
-            print(
-                "║                                                                              ║")
-            print(
-                "║      ███████╗██╗███╗   ██╗ █████╗ ███╗   ██╗ ██████╗██╗ █████╗ ██╗          ║")
-            print(
-                "║      ██╔════╝██║████╗  ██║██╔══██╗████╗  ██║██╔════╝██║██╔══██╗██║          ║")
-            print(
-                "║      █████╗  ██║██╔██╗ ██║███████║██╔██╗ ██║██║     ██║███████║██║          ║")
-            print(
-                "║      ██╔══╝  ██║██║╚██╗██║██╔══██║██║╚██╗██║██║     ██║██╔══██║██║          ║")
-            print(
-                "║      ██║     ██║██║ ╚████║██║  ██║██║ ╚████║╚██████╗██║██║  ██║███████╗      ║")
-            print(
-                "║      ╚═╝     ╚═╝╚═╝  ╚═══╝╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝╚═╝╚═╝  ╚═╝╚══════╝      ║")
-            print(
-                "║                                                                              ║")
-            print(
-                "║                █████╗  ██████╗ ███████╗███╗   ██╗████████╗                  ║")
-            print(
-                "║               ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝                  ║")
-            print(
-                "║               ███████║██║  ███╗█████╗  ██╔██╗ ██║   ██║                     ║")
-            print(
-                "║               ██╔══██║██║   ██║██╔══╝  ██║╚██╗██║   ██║                     ║")
-            print(
-                "║               ██║  ██║╚██████╔╝███████╗██║ ╚████║   ██║                     ║")
-            print(
-                "║               ╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═══╝   ╚═╝                     ║")
-            print(
-                "║                                                                              ║")
-            print("║                          🏦 金融分析智能体系统                              ║")
-            print(
-                "║                     Financial Analysis AI Agent System                      ║")
-            print(
-                "║                                                                              ║")
-            print(
-                "║    ┌─────────────────────────────────────────────────────────────────┐     ║")
-            print("║    │  📊 基本面分析  │  📈 技术分析  │  💰 估值分析  │  🤖 智能总结  │     ║")
-            print(
-                "║    └─────────────────────────────────────────────────────────────────┘     ║")
-            print(
-                "║                                                                              ║")
-            print(
-                "╚══════════════════════════════════════════════════════════════════════════════╝")
-            print("\n🔹 本系统可以对A股公司进行全面分析，包括：")
-            print("  • 基本面分析 - 财务状况、盈利能力和行业地位")
-            print("  • 技术面分析 - 价格趋势、交易量和技术指标")
-            print("  • 估值分析 - 市盈率、市净率等估值水平")
-            print("\n🔹 支持多种自然语言查询方式：")
-            print("  • 分析嘉友国际")
-            print("  • 帮我看看比亚迪这只股票怎么样")
-            print("  • 我想了解一下腾讯的投资价值")
-            print("  • 603871 这个股票值得买吗？")
-            print("  • 给我分析一下宁德时代的财务状况")
-            print("\n🔹 您可以用任何自然语言描述您的分析需求")
-            print("🔹 系统会自动识别股票名称和代码，并进行全面分析")
-            print("\n💡 提示：建议使用股票代码（如 000001、600036）以获得更准确的分析结果")
-            print("\n" + "─" * 78 + "\n")
+            # 原 ASCII 艺术开屏图与长篇使用说明已注释精简，仅保留关键提示
+            print("🔍 竞品分析智能体系统（输入产品/模型名，或「对比 X 和 Y」）")
 
             user_query = input("💬 请输入您的分析需求: ")
 
@@ -166,33 +145,11 @@ async def main():
         # 记录用户查询
         execution_logger.log_agent_start("main", {"user_query": user_query})
 
-        # 从查询中提取股票代码和公司名称
-        stock_code = None
-        company_name = None
-
-        # 简单的提取逻辑 - 假设查询格式为"分析[公司名称]"或包含股票代码
-        if "分析" in user_query:
-            # 尝试提取公司名称
-            parts = user_query.split("分析")
-            if len(parts) > 1 and parts[1].strip():
-                company_name = parts[1].strip()
-
-                # 如果公司名称包含股票代码（如括号内的数字），则提取
-                code_match = re.search(r'[（(](\d{6})[)）]', company_name)
-                if code_match:
-                    stock_code = code_match.group(1)
-                    # 从公司名称中移除股票代码部分
-                    company_name = re.sub(
-                        r'[（(]\d{6}[)）]', '', company_name).strip()
-
-        # 如果未提取到股票代码但查询中包含6位数字，则可能是股票代码
-        if not stock_code:
-            code_match = re.search(r'\b(\d{6})\b', user_query)
-            if code_match:
-                stock_code = code_match.group(1)
+        # 从查询中提取目标产品/模型名（去掉“一下”“帮我”等语气词）
+        product_name = extract_product_name(user_query)
 
         # 记录提取结果
-        logger.info(f"从查询中提取 - 公司名称: {company_name}, 股票代码: {stock_code}")
+        logger.info(f"从查询中提取 - 目标产品名: {product_name}")
 
         # 获取当前时间信息
         current_datetime = datetime.now()
@@ -217,16 +174,8 @@ async def main():
             "current_time_info": current_time_info,
             "analysis_timestamp": current_datetime.isoformat()
         }
-        if company_name:
-            initial_data["company_name"] = company_name
-        if stock_code:
-            # 添加股票代码前缀（上交所或深交所）
-            if stock_code.startswith('6'):
-                initial_data["stock_code"] = f"sh.{stock_code}"
-            elif stock_code.startswith('0') or stock_code.startswith('3'):
-                initial_data["stock_code"] = f"sz.{stock_code}"
-            else:
-                initial_data["stock_code"] = stock_code
+        if product_name:
+            initial_data["product_name"] = product_name
 
         # Prepare the initial state for the workflow
         initial_state = AgentState(
@@ -235,36 +184,47 @@ async def main():
             metadata={}  # For any other run-specific info
         )
 
-        print(f"\n{WAIT_ICON} 正在开始对 '{user_query}' 进行金融分析...")
-        if company_name:
-            print(f"{WAIT_ICON} 分析公司: {company_name}")
-        if stock_code:
-            print(f"{WAIT_ICON} 股票代码: {stock_code}")
-        logger.info(
-            f"Starting financial analysis workflow for query: '{user_query}'")
+        print(f"\n{WAIT_ICON} 正在开始对 '{user_query}' 进行竞品分析...")
+        if product_name:
+            print(f"{WAIT_ICON} 目标产品: {product_name}")
+        # logger.info(
+        #     f"Starting competitor analysis workflow for query: '{user_query}'")
 
-        # 显示分析阶段提示
-        print(f"\n{WAIT_ICON} 正在执行基本面分析...")
-        print(f"{WAIT_ICON} 正在执行技术面分析...")
-        print(f"{WAIT_ICON} 正在执行估值分析...")
-        print(f"{WAIT_ICON} 这可能需要几分钟时间，请耐心等待...\n")
+        # 显示分析阶段提示（控制台输出已精简，仅保留关键进度）
+        # print(f"\n{WAIT_ICON} 正在执行产品信息调研...")
+        # print(f"{WAIT_ICON} 正在执行能力对比分析...")
+        # print(f"{WAIT_ICON} 正在执行定价分析...")
+        # print(f"{WAIT_ICON} 这可能需要几分钟时间，请耐心等待...\n")
 
         # Invoke the workflow. This is a blocking call.
         final_state = await app.ainvoke(initial_state)
         print(f"{SUCCESS_ICON} 分析完成！")
-        logger.info("Workflow execution completed successfully")
+        # logger.info("Workflow execution completed successfully")
+
+        # 汇总各分析模块的失败情况，用于顶层状态与 main 执行记录
+        final_data = (final_state or {}).get("data", {}) or {}
+        agent_error_map = {
+            "产品信息调研": "product_info_error",
+            "能力对比分析": "capability_comparison_error",
+            "定价分析": "pricing_analysis_error",
+            "报告汇总": "summary_error",
+        }
+        failed_agents = [
+            label for label, key in agent_error_map.items() if final_data.get(key)
+        ]
 
         # Extract and print the final report
         if final_state and final_state.get("data") and "final_report" in final_state["data"]:
-            print("\n--- 最终分析报告 (Final Analysis Report) ---\n")
-            print(final_state["data"]["final_report"])
+            # 完整报告较长，已保存到文件；控制台不再打印正文（如需查看可取消下面注释）
+            # print("\n--- 最终分析报告 (Final Analysis Report) ---\n")
+            # print(final_state["data"]["final_report"])
 
             # Display the report file path if available
             if "report_path" in final_state["data"]:
                 print(
                     f"\n{SUCCESS_ICON} 报告已保存到: {final_state['data']['report_path']}")
-                logger.info(
-                    f"Report saved to: {final_state['data']['report_path']}")
+                # logger.info(
+                #     f"Report saved to: {final_state['data']['report_path']}")
 
                 # 记录最终报告到执行日志
                 execution_logger.log_final_report(
@@ -275,10 +235,34 @@ async def main():
             print(f"\n{ERROR_ICON} 错误: 无法从工作流中检索最终报告。")
             logger.error(
                 "Could not retrieve the final report from the workflow")
-            print("调试信息 - 最终状态内容:", final_state)
+            # print("调试信息 - 最终状态内容:", final_state)
 
-        # 完成执行日志记录
-        finalize_execution_logger(success=True)
+        has_report = bool(final_data.get("final_report"))
+        workflow_success = has_report and not failed_agents
+        main_error = None
+        if failed_agents:
+            main_error = f"部分分析模块失败: {', '.join(failed_agents)}"
+            logger.warning(f"{ERROR_ICON} {main_error}")
+            print(f"{ERROR_ICON} {main_error}")
+        elif not has_report:
+            main_error = "未能生成最终报告"
+
+        # 【修复】记录 main 节点的完成状态（此前只调用了 log_agent_start，
+        # 导致摘要中 main 被误判为「❌ 失败」）
+        execution_logger.log_agent_complete(
+            "main",
+            {
+                "has_final_report": has_report,
+                "report_path": final_data.get("report_path"),
+                "failed_agents": failed_agents,
+            },
+            time.time() - main_start_time,
+            success=workflow_success,
+            error=main_error,
+        )
+
+        # 完成执行日志记录（顶层状态真实反映部分失败）
+        finalize_execution_logger(success=workflow_success, error=main_error)
         print(f"{SUCCESS_ICON} 执行日志已保存到: {execution_logger.execution_dir}")
 
     except Exception as e:
@@ -286,8 +270,20 @@ async def main():
         logger.error(f"Error during workflow execution: {e}", exc_info=True)
 
         # 记录错误并完成执行日志
+        try:
+            execution_logger.log_agent_complete(
+                "main",
+                {"user_query": locals().get("user_query")},
+                time.time() - main_start_time,
+                success=False,
+                error=str(e),
+            )
+        except Exception:
+            logger.exception("记录 main 节点失败状态时出错")
+
+        error_log_dir = execution_logger.execution_dir
         finalize_execution_logger(success=False, error=str(e))
-        print(f"{ERROR_ICON} 错误日志已保存到: {get_execution_logger().execution_dir}")
+        print(f"{ERROR_ICON} 错误日志已保存到: {error_log_dir}")
 
 
 async def test_chain_agents():
@@ -295,7 +291,7 @@ async def test_chain_agents():
     from src.utils.state_definition import AgentState
 
     # Sample test query
-    test_query = "分析嘉友国际"
+    test_query = "对比讯飞星火"
 
     # Initialize state
     initial_state = AgentState(
@@ -304,24 +300,24 @@ async def test_chain_agents():
         metadata={}
     )
 
-    # Execute fundamental agent
-    print(f"{WAIT_ICON} Running fundamental agent...")
-    fund_result = await fundamental_agent(initial_state)
+    # Execute product info agent
+    print(f"{WAIT_ICON} Running product info agent...")
+    product_info_result = await product_info_agent(initial_state)
 
-    # Execute technical agent
-    print(f"{WAIT_ICON} Running technical agent...")
-    tech_result = await technical_agent(initial_state)
+    # Execute capability agent
+    print(f"{WAIT_ICON} Running capability agent...")
+    capability_result = await capability_agent(initial_state)
 
-    # Execute value agent
-    print(f"{WAIT_ICON} Running value agent...")
-    value_result = await value_agent(initial_state)
+    # Execute pricing agent
+    print(f"{WAIT_ICON} Running pricing agent...")
+    pricing_result = await pricing_agent(initial_state)
 
     # Merge results
     merged_data = {
         **initial_state.get("data", {}),
-        **fund_result.get("data", {}),
-        **tech_result.get("data", {}),
-        **value_result.get("data", {})
+        **product_info_result.get("data", {}),
+        **capability_result.get("data", {}),
+        **pricing_result.get("data", {})
     }
 
     merged_state = AgentState(

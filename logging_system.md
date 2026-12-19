@@ -12,31 +12,36 @@
 
 ## 日志目录结构
 
-每次执行都会在 `logs/` 目录下创建一个独立的子文件夹，结构如下：
+每次执行都会在 `logs/runs/` 目录下创建一个独立的子文件夹（模块运行日志位于 `logs/app/`），结构如下：
 
 ```
 logs/
-└── 20241220_143052_a1b2c3d4/          # 执行ID (时间戳_唯一标识)
-    ├── execution_info.json            # 执行基本信息
-    ├── EXECUTION_SUMMARY.md           # 可读的执行摘要
-    ├── agents/                        # Agent执行记录
-    │   ├── fundamental_agent_execution.json
-    │   ├── technical_agent_execution.json
-    │   ├── value_agent_execution.json
-    │   └── summary_agent_execution.json
-    ├── llm_interactions/              # LLM交互详情
-    │   ├── fundamental_agent_react_agent_12345678.json
-    │   ├── fundamental_agent_react_agent_12345678.txt
-    │   ├── summary_agent_summary_generation_87654321.json
-    │   └── summary_agent_summary_generation_87654321.txt
-    ├── tools/                         # 工具使用记录
-    │   ├── fundamental_agent_tools.jsonl
-    │   ├── technical_agent_tools.jsonl
-    │   └── value_agent_tools.jsonl
-    └── reports/                       # 报告相关
-        ├── final_report_info.json
-        └── final_report_copy.md
+├── app/                               # 模块运行日志（logging_config）
+│   ├── __main__.log
+│   └── src.agents.product_info_agent.log ...
+└── runs/
+    └── 20241220_143052_a1b2c3d4/          # 执行ID (时间戳_唯一标识)
+        ├── execution_info.json            # 执行基本信息
+        ├── EXECUTION_SUMMARY.md           # 可读的执行摘要
+        ├── agents/                        # Agent执行记录
+        │   ├── product_info_agent_execution.json
+        │   ├── capability_agent_execution.json
+        │   ├── pricing_agent_execution.json
+        │   └── summary_agent_execution.json
+        ├── llm_interactions/              # LLM交互详情
+        │   ├── product_info_agent_react_agent_12345678.json
+        │   ├── product_info_agent_react_agent_12345678.txt
+        │   ├── summary_agent_summary_generation_87654321.json
+        │   └── summary_agent_summary_generation_87654321.txt
+        ├── tools/                         # 工具使用记录
+        │   ├── product_info_agent_tools.jsonl
+        │   ├── capability_agent_tools.jsonl
+        │   └── pricing_agent_tools.jsonl
+        └── reports/                       # 报告相关
+            ├── final_report_info.json
+            └── final_report.md
 ```
+
 
 ## 日志文件说明
 
@@ -144,7 +149,7 @@ python -m src.utils.log_viewer --log-dir /path/to/logs
 
 ```bash
 # 删除30天前的日志
-find logs/ -type d -mtime +30 -exec rm -rf {} \;
+find logs/runs/ -type d -mtime +30 -exec rm -rf {} \;
 ```
 
 ### 日志分析
@@ -161,7 +166,7 @@ find logs/ -type d -mtime +30 -exec rm -rf {} \;
 
 1. **日志目录权限问题**
 
-   - 确保程序有写入 `logs/` 目录的权限
+   - 确保程序有写入 `logs/runs/` 目录的权限
 
 2. **磁盘空间不足**
 
@@ -183,13 +188,13 @@ find logs/ -type d -mtime +30 -exec rm -rf {} \;
 2. **搜索特定错误**
 
    ```bash
-   grep -r "Error" logs/
+   grep -r "Error" logs/runs/
    ```
 
 3. **分析性能问题**
    ```bash
    # 查看执行时间最长的LLM交互
-   find logs/ -name "*.json" -path "*/llm_interactions/*" -exec jq '.performance.execution_time_seconds' {} \; | sort -nr | head -10
+   find logs/runs/ -name "*.json" -path "*/llm_interactions/*" -exec jq '.performance.execution_time_seconds' {} \; | sort -nr | head -10
    ```
 
 ## 扩展功能

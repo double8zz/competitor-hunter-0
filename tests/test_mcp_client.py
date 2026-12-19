@@ -1,100 +1,105 @@
 import pytest
-from unittest.mock import patch, AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from src.tools.mcp_client import MCPClient
+import src.tools.mcp_client as mcp_client_mod
 
-@pytest.fixture
-def mcp_client():
-    """Fixture to create an MCPClient instance."""
-    return MCPClient()
 
-@pytest.mark.asyncio
-async def test_mcp_client_get_stock_basic_info_success(mcp_client: MCPClient):
-    """Test successful retrieval of stock basic info."""
-    mock_response = {
-        "code": "600000",
-        "name": "浦发银行",
-        "market": "SH",
-        "industry": "银行",
-        # ... other fields
-    }
-    with patch('src.tools.mcp_client.get_client', new_callable=AsyncMock) as mock_get_client:
-        mock_mcp = AsyncMock()
-        mock_mcp.get_stock_basic_info.return_value = mock_response
-        mock_get_client.return_value = mock_mcp
-
-        result = await mcp_client.get_stock_basic_info("600000")
-        assert result == mock_response
-        mock_mcp.get_stock_basic_info.assert_called_once_with(stock_code="600000")
-
-@pytest.mark.asyncio
-async def test_mcp_client_get_stock_basic_info_failure(mcp_client: MCPClient):
-    """Test failure scenario for retrieving stock basic info."""
-    with patch('src.tools.mcp_client.get_client', new_callable=AsyncMock) as mock_get_client:
-        mock_mcp = AsyncMock()
-        mock_mcp.get_stock_basic_info.side_effect = Exception("MCP API Error")
-        mock_get_client.return_value = mock_mcp
-
-        with pytest.raises(Exception, match="MCP API Error"):
-            await mcp_client.get_stock_basic_info("000001")
-
-@pytest.mark.asyncio
-async def test_mcp_client_get_financial_data_success(mcp_client: MCPClient):
-    """Test successful retrieval of financial data."""
-    mock_response = {
-        "pe_ratio": 10.5,
-        "pb_ratio": 1.2,
-        # ... other financial indicators
-    }
-    with patch('src.tools.mcp_client.get_client', new_callable=AsyncMock) as mock_get_client:
-        mock_mcp = AsyncMock()
-        mock_mcp.get_financial_data.return_value = mock_response
-        mock_get_client.return_value = mock_mcp
-
-        result = await mcp_client.get_financial_data("600000", ["pe_ratio", "pb_ratio"])
-        assert result == mock_response
-        mock_mcp.get_financial_data.assert_called_once_with(stock_code="600000", indicators=["pe_ratio", "pb_ratio"])
-
-@pytest.mark.asyncio
-async def test_mcp_client_get_financial_data_failure(mcp_client: MCPClient):
-    """Test failure scenario for retrieving financial data."""
-    with patch('src.tools.mcp_client.get_client', new_callable=AsyncMock) as mock_get_client:
-        mock_mcp = AsyncMock()
-        mock_mcp.get_financial_data.side_effect = Exception("MCP Data Error")
-        mock_get_client.return_value = mock_mcp
-
-        with pytest.raises(Exception, match="MCP Data Error"):
-            await mcp_client.get_financial_data("000001", ["non_existent_indicator"])
+@pytest.fixture(autouse=True)
+def reset_mcp_globals():
+    """每个用例前后重置模块级缓存，避免相互污染。"""
+    mcp_client_mod._mcp_client_instance = None
+    mcp_client_mod._mcp_tools = None
+    mcp_client_mod._mcp_lock = None
+    yield
+    mcp_client_mod._mcp_client_instance = None
+    mcp_client_mod._mcp_tools = None
+    mcp_client_mod._mcp_lock = None
 
 
 @pytest.mark.asyncio
-async def test_mcp_client_get_market_data_success(mcp_client: MCPClient):
-    """Test successful retrieval of market data."""
-    mock_response = {
-        "current_price": 100.0,
-        "volume": 1000000,
-        # ... other market data
-    }
-    with patch('src.tools.mcp_client.get_client', new_callable=AsyncMock) as mock_get_client:
-        mock_mcp = AsyncMock()
-        mock_mcp.get_market_data.return_value = mock_response
-        mock_get_client.return_value = mock_mcp
+async def test_get_mcp_tools_success():
+    """成功加载工具并返回。"""
+    fake_tools = [MagicMock(name="search"), MagicMock(name="scrape_page")]
+    fake_client = MagicMock()
+    fake_client.get_tools = AsyncMock(return_value=fake_tools)
 
-        result = await mcp_client.get_market_data("600000", ["current_price", "volume"])
-        assert result == mock_response
-        mock_mcp.get_market_data.assert_called_once_with(stock_code="600000", indicators=["current_price", "volume"])
+    with patch.object(mcp_client_mod, "MultiServerMCPClient", return_value=fake_client), \
+            patch.object(mcp_client_mod, "print_tool_details"):
+        tools = await mcp_client_mod.get_mcp_tools()
+
+    assert tools is fake_tools
+
 
 @pytest.mark.asyncio
-async def test_mcp_client_get_market_data_failure(mcp_client: MCPClient):
-    """Test failure scenario for retrieving market data."""
-    with patch('src.tools.mcp_client.get_client', new_callable=AsyncMock) as mock_get_client:
-        mock_mcp = AsyncMock()
-        mock_mcp.get_market_data.side_effect = Exception("MCP Market Error")
-        mock_get_client.return_value = mock_mcp
+async def test_get_mcp_tools_empty():
+    """未加载到工具时返回空列表。"""
+    fake_client = MagicMock()
+    fake_client.get_tools = AsyncMock(return_value=[])
 
-        with pytest.raises(Exception, match="MCP Market Error"):
-            await mcp_client.get_market_data("000001", ["price"])
+    with patch.object(mcp_client_mod, "MultiServerMCPClient", return_value=fake_client):
+        tools = await mcp_client_mod.get_mcp_tools()
 
-# Add more tests for other MCPClient methods (e.g., get_news, get_analyst_ratings) if they exist
-# and are used by the agents, following the same pattern of mocking 'get_client'
-# and the specific MCP method call.
+    assert tools == []
+
+
+@pytest.mark.asyncio
+async def test_get_mcp_tools_error():
+    """加载工具抛异常时返回空列表（降级而非崩溃）。"""
+    fake_client = MagicMock()
+    fake_client.get_tools = AsyncMock(side_effect=Exception("boom"))
+
+    with patch.object(mcp_client_mod, "MultiServerMCPClient", return_value=fake_client):
+        tools = await mcp_client_mod.get_mcp_tools()
+
+    assert tools == []
+
+
+@pytest.mark.asyncio
+async def test_get_mcp_tools_cached():
+    """第二次调用直接返回缓存，不重复初始化客户端。"""
+    fake_tools = [MagicMock(name="search")]
+    fake_client = MagicMock()
+    fake_client.get_tools = AsyncMock(return_value=fake_tools)
+
+    with patch.object(mcp_client_mod, "MultiServerMCPClient", return_value=fake_client) as mock_cls, \
+            patch.object(mcp_client_mod, "print_tool_details"):
+        first = await mcp_client_mod.get_mcp_tools()
+        second = await mcp_client_mod.get_mcp_tools()
+
+    assert first is second
+    mock_cls.assert_called_once()  # 只初始化一次
+
+
+@pytest.mark.asyncio
+async def test_test_tool_call_success():
+    """按名称找到工具并调用。"""
+    tool = MagicMock()
+    tool.name = "search"
+    tool.ainvoke = AsyncMock(return_value="搜索结果")
+
+    with patch.object(mcp_client_mod, "get_mcp_tools", new=AsyncMock(return_value=[tool])):
+        result = await mcp_client_mod.test_tool_call("search", {"query": "讯飞星火"})
+
+    assert result == "搜索结果"
+    tool.ainvoke.assert_awaited_once_with({"query": "讯飞星火"})
+
+
+@pytest.mark.asyncio
+async def test_test_tool_call_not_found():
+    """未找到目标工具时返回 None。"""
+    tool = MagicMock()
+    tool.name = "scrape_page"
+
+    with patch.object(mcp_client_mod, "get_mcp_tools", new=AsyncMock(return_value=[tool])):
+        result = await mcp_client_mod.test_tool_call("search", {})
+
+    assert result is None
+
+
+def test_mcp_config_passes_tavily_key(monkeypatch):
+    """MCP 子进程环境应透传 TAVILY_API_KEY。"""
+    import src.tools.mcp_config as mcp_config
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test-key")
+    env = mcp_config._build_child_env()
+    assert env.get("TAVILY_API_KEY") == "tvly-test-key"

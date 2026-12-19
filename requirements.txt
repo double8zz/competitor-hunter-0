@@ -1,0 +1,16 @@
+# 竞品多 Agent 项目依赖（从 pyproject.toml 精简，去掉金融库 akshare/yfinance/pandas）
+#
+# 说明（本次修正）：
+# - openai、langchain-core、mcp 是传递依赖，由 pip 自动解析，不显式锁定
+#   （上一版错误地把 openai 锁成 ==1.12.0，与 langchain-openai 0.2.11 要求的
+#    openai>=1.54.0 冲突，已删除）
+# - requests/beautifulsoup4/backoff 用 >= 宽松约束，避免过度锁定
+langchain==0.3.0
+langchain-openai==0.2.11
+langgraph==0.2.56
+langchain-mcp-adapters==0.1.1
+mcp>=1.2.0,<2.0.0
+python-dotenv==1.0.0
+requests>=2.31.0
+beautifulsoup4>=4.12.3
+backoff>=2.2.1

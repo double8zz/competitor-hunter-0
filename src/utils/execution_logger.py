@@ -10,16 +10,19 @@ from typing import Dict, Any, Optional, List
 from pathlib import Path
 import uuid
 
+# 默认执行日志根目录：项目根/logs/runs（与 logging_config 的 logs/app 分开）
+_DEFAULT_BASE_LOG_DIR = Path(__file__).resolve().parents[2] / "logs" / "runs"
+
 
 class ExecutionLogger:
     """执行日志记录器"""
 
-    def __init__(self, base_log_dir: str = "logs"):
+    def __init__(self, base_log_dir: str = str(_DEFAULT_BASE_LOG_DIR)):
         """
         初始化执行日志记录器
 
         Args:
-            base_log_dir: 基础日志目录
+            base_log_dir: 基础日志目录（默认 <项目根>/logs/runs）
         """
         self.base_log_dir = Path(base_log_dir)
         self.execution_id = self._generate_execution_id()
@@ -106,8 +109,9 @@ class ExecutionLogger:
     def log_llm_interaction(self, agent_name: str, interaction_type: str,
                             input_messages: List[Dict], output_content: str,
                             model_config: Dict[str, Any], execution_time: float,
-                            token_usage: Optional[Dict] = None):
-        """记录LLM交互详情"""
+                            token_usage: Optional[Dict] = None,
+                            trajectory: Optional[List[Dict[str, Any]]] = None):
+        """记录LLM交互详情（可选记录 ReAct 中间消息轨迹，便于失败复盘）"""
         interaction_id = str(uuid.uuid4())[:8]
         interaction_log = {
             "interaction_id": interaction_id,
@@ -130,6 +134,8 @@ class ExecutionLogger:
                 "token_usage": token_usage
             }
         }
+        if trajectory is not None:
+            interaction_log["react_trajectory"] = trajectory
 
         # 保存到LLM交互目录
         interaction_file = f"llm_interactions/{agent_name}_{interaction_type}_{interaction_id}.json"
@@ -144,7 +150,7 @@ class ExecutionLogger:
 
         return interaction_log
 
-    def log_tool_usage(self, agent_name: str, tool_name: str, tool_input: Dict,
+    def log_tool_usage(self, agent_name: str, tool_name: str, tool_input: Any,
                        tool_output: Any, execution_time: float, success: bool = True, error: str = None):
         """记录工具使用情况"""
         tool_log = {
@@ -335,8 +341,8 @@ def get_execution_logger() -> ExecutionLogger:
     return _execution_logger
 
 
-def initialize_execution_logger(base_log_dir: str = "logs") -> ExecutionLogger:
-    """初始化执行日志记录器"""
+def initialize_execution_logger(base_log_dir: str = str(_DEFAULT_BASE_LOG_DIR)) -> ExecutionLogger:
+    """初始化执行日志记录器（默认 <项目根>/logs/runs）"""
     global _execution_logger
     _execution_logger = ExecutionLogger(base_log_dir)
     return _execution_logger
